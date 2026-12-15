@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import itertools
 import statistics
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from grocy_mcp.client import GrocyClient
 from grocy_mcp.core.resolve import resolve_product
@@ -39,13 +39,13 @@ async def stock_usage_stats_data(
     Built from the stock journal: undone bookings and rows that round to zero (float residue) are
     ignored. ``total_spent`` and ``average_unit_price`` count only purchases that have a price;
     ``unpriced_purchases`` says how many were left out and ``total_spent_is_complete`` whether
-    any were. Dates are the journal's creation timestamps, which Grocy writes in its own local
-    time and which are read here as UTC, so they can be off by the server's UTC offset. ``avg_daily_use`` is the amount
-    consumed (spoiled units excluded) divided by ``days``.
+    any were. Dates are the journal's creation timestamps, in the Grocy server's local
+    time, as is ``now``. ``average_daily_use`` is the amount consumed (spoiled units excluded)
+    divided by ``days``.
     """
     if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= _MAX_DAYS:
         raise GrocyValidationError(f"days must be a whole number between 1 and {_MAX_DAYS}.")
-    now = now or datetime.now(UTC)
+    now = now or await client.get_local_time()
     since = now - timedelta(days=days)
 
     product_id = await resolve_product(client, product)

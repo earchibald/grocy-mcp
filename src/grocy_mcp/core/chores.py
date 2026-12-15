@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 from grocy_mcp.client import GrocyClient
 from grocy_mcp.core.resolve import resolve_chore
-from grocy_mcp.core.utils import parse_datetime
+from grocy_mcp.core.utils import is_iso_date, parse_datetime
+from grocy_mcp.exceptions import GrocyValidationError
 
 
 async def chores_list(client: GrocyClient) -> str:
@@ -17,9 +16,8 @@ async def chores_list(client: GrocyClient) -> str:
 
     lines = ["Chores:"]
     for entry in chores:
-        chore_data = entry.get("chore") or {}
-        name = chore_data.get("name", f"Chore {entry.get('chore_id')}")
-        next_exec = entry.get("next_estimated_execution_time", "unknown")
+        name = entry.get("chore_name") or f"Chore {entry.get('chore_id')}"
+        next_exec = entry.get("next_estimated_execution_time") or "not scheduled"
         lines.append(f"  [{entry.get('chore_id')}] {name} — next: {next_exec}")
 
     return "\n".join(lines)
@@ -28,15 +26,14 @@ async def chores_list(client: GrocyClient) -> str:
 async def chores_overdue(client: GrocyClient) -> str:
     """Return chores that are overdue (next execution time is in the past)."""
     chores = await client.get_chores()
-    now = datetime.now(tz=UTC)
+    now = await client.get_local_time()
 
     overdue = []
     for entry in chores:
         next_exec_str = entry.get("next_estimated_execution_time")
         next_exec = parse_datetime(next_exec_str)
         if next_exec and next_exec < now:
-            chore_data = entry.get("chore") or {}
-            name = chore_data.get("name", f"Chore {entry.get('chore_id')}")
+            name = entry.get("chore_name") or f"Chore {entry.get('chore_id')}"
             overdue.append((name, next_exec_str))
 
     if not overdue:
@@ -51,15 +48,17 @@ async def chores_overdue(client: GrocyClient) -> str:
 
 async def chore_execute(client: GrocyClient, chore: str, done_by: int | None = None) -> str:
     """Execute (mark as done) a chore."""
-    chore_id = await resolve_chore(client, chore)
+    chore_id = await resolve_chore(client, chore, exact=True)
     await client.execute_chore(chore_id, done_by)
     return f"Chore '{chore}' executed."
 
 
 async def chore_undo(client: GrocyClient, chore: str) -> str:
     """Undo the most recent execution of a chore."""
-    chore_id = await resolve_chore(client, chore)
-    executions = await client.get_chore_executions(chore_id)
+    chore_id = await resolve_chore(client, chore, exact=True)
+    executions = [
+        e for e in await client.get_chore_executions(chore_id) if not int(e.get("undone") or 0)
+    ]
 
     if not executions:
         return f"No executions found for chore '{chore}'."
@@ -70,8 +69,70 @@ async def chore_undo(client: GrocyClient, chore: str) -> str:
     return f"Undone most recent execution (ID {most_recent['id']}) of chore '{chore}'."
 
 
-async def chore_create(client: GrocyClient, name: str, **kwargs) -> str:
-    """Create a new chore."""
-    chore_data = {"name": name, **kwargs}
-    chore_id = await client.create_object("chores", chore_data)
+CHORE_PERIOD_TYPES = ("manually", "hourly", "daily", "weekly", "monthly", "yearly", "adaptive")
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+async def chore_create(
+    client: GrocyClient,
+    name: str,
+    period_type: str = "manually",
+    period_interval: int = 1,
+    weekdays: list[str] | None = None,
+    day_of_month: int | None = None,
+    start_date: str | None = None,
+    description: str = "",
+) -> str:
+    """Create a new chore.
+
+    Args:
+        client: Grocy client.
+        name: Chore name.
+        period_type: One of ``CHORE_PERIOD_TYPES``; "manually" has no schedule.
+        period_interval: Every how many hours, days, weeks, months or years.
+        weekdays: English day names, required for "weekly".
+        day_of_month: 1 to 31, required for "monthly".
+        start_date: First due date as YYYY-MM-DD; today on the Grocy server when omitted.
+        description: Optional description.
+    """
+    if period_type not in CHORE_PERIOD_TYPES:
+        raise GrocyValidationError(f"period_type must be one of: {', '.join(CHORE_PERIOD_TYPES)}.")
+    if period_interval < 1:
+        raise GrocyValidationError("period_interval must be at least 1.")
+    days = [day.strip().lower() for day in weekdays or []]
+    if unknown := [day for day in days if day not in _WEEKDAYS]:
+        raise GrocyValidationError(f"Unknown weekday(s): {', '.join(unknown)}.")
+    if (period_type == "weekly") != bool(days):
+        raise GrocyValidationError("weekdays is required for weekly chores, and only for those.")
+    if (period_type == "monthly") != (day_of_month is not None):
+        raise GrocyValidationError(
+            "day_of_month is required for monthly chores, and only for those."
+        )
+    if day_of_month is not None and not 1 <= day_of_month <= 31:
+        raise GrocyValidationError("day_of_month must be between 1 and 31.")
+    if start_date is not None and not is_iso_date(start_date):
+        raise GrocyValidationError("start_date must be formatted as YYYY-MM-DD.")
+
+    # Day-based chores are due by the end of a day; hourly ones count from a moment.
+    date_only = period_type in ("daily", "weekly", "monthly", "yearly")
+    if start_date is not None:
+        start = f"{start_date} 00:00:00"
+    else:
+        now = await client.get_local_time()
+        start = now.strftime("%Y-%m-%d 00:00:00" if date_only else "%Y-%m-%d %H:%M:%S")
+    data: dict[str, object] = {
+        "name": name,
+        "period_type": period_type,
+        "period_interval": period_interval,
+        "start_date": start,
+        "track_date_only": int(date_only),
+        "assignment_type": "no-assignment",
+    }
+    if days:
+        data["period_config"] = ",".join(days)
+    if day_of_month is not None:
+        data["period_days"] = day_of_month
+    if description:
+        data["description"] = description
+    chore_id = await client.create_object("chores", data)
     return f"Chore '{name}' created (ID {chore_id})."

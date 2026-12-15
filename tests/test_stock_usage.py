@@ -1,6 +1,6 @@
 """Tests for the per-product usage statistics."""
 
-from datetime import UTC, datetime
+from datetime import datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -8,7 +8,7 @@ import pytest
 from grocy_mcp.core.stock_usage import stock_usage_stats_data
 from grocy_mcp.exceptions import GrocyValidationError
 
-NOW = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
+NOW = datetime(2026, 11, 10, 12, 0)
 
 
 def _row(day, kind, amount, **extra):
@@ -116,8 +116,7 @@ async def test_usage_stats_booking_newer_than_now_is_today_not_minus_one(client)
     assert stats["purchases"]["count"] == 1  # still counted: it is a real booking
 
 
-async def test_usage_stats_keeps_recent_bookings_from_a_server_ahead_of_utc(client):
-    # Grocy in UTC+1 writes local time: a booking 30 minutes ago looks like 30 minutes ahead
+async def test_usage_stats_keeps_bookings_made_while_the_requests_were_running(client):
     client.get_objects.return_value = [
         {**_row("2026-11-10", "consume", -2), "row_created_timestamp": "2026-11-10 12:30:00"}
     ]

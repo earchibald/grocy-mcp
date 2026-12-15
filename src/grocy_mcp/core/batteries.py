@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 from grocy_mcp.client import GrocyClient
 from grocy_mcp.core.resolve import resolve_entity
@@ -93,7 +93,7 @@ async def batteries_due(client: GrocyClient, days: int = 7) -> str:
 async def batteries_due_data(client: GrocyClient, days: int = 7) -> list[dict]:
     """Return batteries due within the given number of days as structured data."""
     current = await batteries_list_data(client)
-    now = datetime.now(tz=UTC)
+    now = await client.get_local_time()
     cutoff = now + timedelta(days=days)
 
     due_items = []
@@ -120,7 +120,7 @@ async def batteries_overdue(client: GrocyClient) -> str:
 async def batteries_overdue_data(client: GrocyClient) -> list[dict]:
     """Return overdue batteries as structured data."""
     current = await batteries_list_data(client)
-    now = datetime.now(tz=UTC)
+    now = await client.get_local_time()
 
     overdue_items = []
     for entry in current:
@@ -132,7 +132,7 @@ async def batteries_overdue_data(client: GrocyClient) -> list[dict]:
 
 async def battery_charge(client: GrocyClient, battery: str, tracked_time: str | None = None) -> str:
     """Track a battery charge cycle."""
-    battery_id = await resolve_entity(client, "batteries", battery)
+    battery_id = await resolve_entity(client, "batteries", battery, exact=True)
     await client.charge_battery(battery_id, tracked_time)
     return f"Battery '{battery}' charged."
 
@@ -193,7 +193,7 @@ async def battery_update(
     description: str | None = None,
 ) -> str:
     """Update a battery object."""
-    battery_id = await resolve_entity(client, "batteries", battery)
+    battery_id = await resolve_entity(client, "batteries", battery, exact=True)
     data: dict[str, object] = {}
     if name is not None:
         data["name"] = name

@@ -24,7 +24,8 @@ RUN pip install /tmp/wheels/*.whl && rm -rf /tmp/wheels
 USER grocy
 WORKDIR /home/grocy
 
-# GROCY_URL and GROCY_API_KEY are read from the environment (see the README).
+# GROCY_URL, GROCY_API_KEY and GROCY_MCP_TOKEN are read from the environment (see the README).
+# Without GROCY_MCP_TOKEN the default command refuses to start.
 EXPOSE 8000
 ENTRYPOINT ["grocy-mcp"]
 CMD ["--transport", "streamable-http", "--host", "0.0.0.0", "--port", "8000", "--path", "/mcp"]

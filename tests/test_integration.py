@@ -5,7 +5,7 @@ environment. Run them with:
 
     GROCY_URL=http://localhost:9283 GROCY_API_KEY=... pytest tests/test_integration.py -v
 
-They make real API calls and may modify data on the target instance.
+They only read. Tests that write live in tests/contract and start their own Grocy container.
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ async def test_get_objects_products(live_client):
 async def test_get_volatile_stock(live_client):
     """Volatile stock endpoint should return expected keys."""
     volatile = await live_client.get_volatile_stock()
-    assert "expiring_products" in volatile
+    assert "due_products" in volatile
+    assert "overdue_products" in volatile
     assert "expired_products" in volatile
     assert "missing_products" in volatile

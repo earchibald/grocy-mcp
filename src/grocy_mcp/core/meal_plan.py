@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from grocy_mcp.client import GrocyClient
 from grocy_mcp.core.resolve import resolve_recipe
+from grocy_mcp.core.utils import NEVER_DATE, format_amount
 
 
 def _meal_plan_section_id(entry: dict) -> int | None:
@@ -64,7 +65,7 @@ async def meal_plan_add(
     data: dict = {"day": day}
 
     if recipe is not None:
-        recipe_id = await resolve_recipe(client, recipe)
+        recipe_id = await resolve_recipe(client, recipe, exact=True)
         data["recipe_id"] = recipe_id
         data["type"] = meal_type or "recipe"
     else:
@@ -88,34 +89,76 @@ async def meal_plan_shopping(
     client: GrocyClient,
     start_date: str | None = None,
     end_date: str | None = None,
+    list_id: int = 1,
 ) -> str:
-    """Add missing ingredients for all planned recipes to the shopping list."""
-    entries = await client.get_objects("meal_plan")
-    if not entries:
-        return "No meal plan entries found."
+    """Add what the planned meals need beyond current stock to the shopping list.
 
-    if start_date:
-        entries = [entry for entry in entries if entry.get("day", "") >= start_date]
-    if end_date:
-        entries = [entry for entry in entries if entry.get("day", "") <= end_date]
+    Needs are added up over the whole window before stock is subtracted once. Handling meals one
+    by one would let two meals each count on the same last unit, and order nothing for either.
+    What is already on a shopping list is taken into account, so repeating this adds nothing.
 
-    recipe_ids = {entry["recipe_id"] for entry in entries if entry.get("recipe_id")}
-    if not recipe_ids:
-        return "No recipes found in the selected meal plan entries."
+    Args:
+        client: Grocy client.
+        start_date: First day to include (YYYY-MM-DD); today on the Grocy server when omitted.
+        end_date: Last day to include (YYYY-MM-DD); open-ended when omitted.
+        list_id: Shopping list to add to.
+    """
+    start = start_date or (await client.get_local_time()).date().isoformat()
+    # Grocy keeps a hidden recipe per planned day holding all its meals, scaled to servings
+    days = {
+        recipe["id"]
+        for recipe in await client.get_objects("recipes")
+        if recipe.get("type") == "mealplan-day"
+        and start <= recipe["name"] <= (end_date or NEVER_DATE)
+    }
+    window = f"{start} to {end_date or 'the end of the plan'}"
+    if not days:
+        return f"No meals planned from {window}."
 
-    recipes = await client.get_objects("recipes")
-    recipe_map = {recipe["id"]: recipe.get("name", f"Recipe {recipe['id']}") for recipe in recipes}
+    needs: dict[int, dict] = {}
+    for row in await client.get_objects("recipes_pos_resolved"):
+        if row.get("recipe_id") not in days:
+            continue
+        amount = float(row.get("recipe_amount") or 0)
+        stock = float(row.get("stock_amount") or 0)
+        need = needs.setdefault(
+            row["product_id"],
+            {
+                "name": row.get("product_name", f"Product {row['product_id']}"),
+                "amount": 0.0,
+                "any": 0.0,
+                "stock": stock,
+                "listed": float(row.get("amount_on_shopping_list") or 0),
+            },
+        )
+        if row.get("only_check_single_unit_in_stock"):
+            # "Any amount will do": the amount is not in stock units, so it cannot be added up
+            if not int(row.get("need_fulfilled") or 0):
+                need["any"] = 1.0
+        elif not (int(row.get("need_fulfilled") or 0) and amount > stock):
+            # the excluded case is an ingredient whose stock check is switched off
+            need["amount"] += amount
 
-    added = []
-    for recipe_id in sorted(recipe_ids):
-        await client.add_recipe_to_shopping_list(recipe_id)
-        added.append(recipe_map.get(recipe_id, f"Recipe {recipe_id}"))
+    products = {p["id"]: p for p in await client.get_objects("products")}
+    listed_rows = {i["product_id"]: i for i in await client.get_shopping_list(list_id)}
+    lines = []
+    for product_id, need in needs.items():
+        missing = max(need["amount"] - need["stock"], need["any"]) - need["listed"]
+        missing = round(missing, 2)  # as Grocy does
+        if missing <= 0:
+            continue
+        if row := listed_rows.get(product_id):
+            await client.update_shopping_list_item(
+                row["id"], {"amount": float(row.get("amount") or 0) + missing}
+            )
+        else:
+            unit = (products.get(product_id) or {}).get("qu_id_purchase")
+            await client.add_shopping_list_item(product_id, missing, list_id, qu_id=unit)
+        lines.append(f"  {need['name']}: {format_amount(missing)}")
 
-    lines = [f"Added missing ingredients for {len(added)} recipe(s) to shopping list:"]
-    for name in added:
-        lines.append(f"  — {name}")
-
-    return "\n".join(lines)
+    if not lines:
+        return f"Nothing to buy for the meals from {window}: all in stock or already listed."
+    return "\n".join([f"Added to shopping list #{list_id} for the meals from {window}:", *lines])
 
 
 async def meal_plan_summary_data(

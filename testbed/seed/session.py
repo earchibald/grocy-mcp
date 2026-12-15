@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from html.parser import HTMLParser
 import time
 from urllib.parse import urljoin
@@ -76,7 +77,10 @@ class GrocySessionClient:
                     if item.get("name") and item.get("type", "text").casefold() == "hidden"
                 }
                 payload[username_input["name"]] = self.username
-                payload[password_input["name"]] = self.password
+                if "password_base64" in payload:  # Grocy 4.7+: a script on the page encodes it
+                    payload["password_base64"] = base64.b64encode(self.password.encode()).decode()
+                else:
+                    payload[password_input["name"]] = self.password
                 return urljoin(str(response.url), form.get("action") or str(response.url)), payload
         raise RuntimeError("Could not discover a Grocy login form.")
 

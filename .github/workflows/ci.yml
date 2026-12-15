@@ -30,6 +30,18 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -v
 
+  contract:
+    runs-on: ubuntu-latest
+    env:
+      GROCY_CONTRACT: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install -e ".[dev]"
+      - run: pytest tests/contract -v
+
   testbed:
     runs-on: ubuntu-latest
     env:

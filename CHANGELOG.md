@@ -7,8 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Migration notes
+
+- **HTTP**: the server listens on `127.0.0.1` by default (was `0.0.0.0`) and refuses other addresses
+  without `GROCY_MCP_TOKEN`. This includes the container image. Set the variable and send it from
+  clients as `Authorization: Bearer <token>`, or pass `--allow-unauthenticated`.
+- **Tools**: 62 of the 99 MCP tools are offered by default. Start with `--toolsets all` (or
+  `GROCY_MCP_TOOLSETS=all`) to get the previous set.
+- **Names**: MCP tools and CLI commands that change something no longer accept part of a name.
+- **Recipes**: `recipe_consume_tool` consumes nothing when ingredients are short, unless
+  `allow_partial` is set.
+- **Equipment**: `battery_id` / `--battery-id` and the linked battery fields are gone. Grocy has no
+  such column, so every call that used them failed.
+
+### Fixed (checked against Grocy 4.7.1)
+
+- `recipe_fulfillment_tool` always said a recipe could not be fulfilled
+- `recipe_add_to_shopping_tool` and `meal_plan_shopping_tool` failed with "Bad Content-Type"
+- `meal_plan_shopping_tool` compared each recipe with stock on its own, so two meals could count on
+  the same stock. It now adds up all meals in the range, including servings and single products,
+  subtracts stock and listed amounts once, and starts today when no start date is given
+- `stock_expiring_tool` left out products that are due soon or overdue
+- `stock_product_info_tool` always showed the next best-before date as unknown
+- `chore_create_tool` always failed; it also takes a schedule now
+- `task_complete_tool` reported an error after completing the task
+- `recipes_list_tool` listed Grocy's internal meal plan recipes and full HTML descriptions
+- Overdue chores and batteries and usage statistics compared Grocy's local times with UTC
+- `chore_undo_tool` tried to undo executions that were already undone
+- **Writes are never sent twice**: after a timeout or gateway error only reads are retried, because
+  Grocy may already have booked the change. The error says so
+- `workflow_stock_intake_apply_tool` reports what was already added when a later item fails
+- The testbed can log in to Grocy 4.7
+
 ### Added
 
+- **Token login for HTTP** and **toolsets**; see the migration notes and the README
+- **Contract tests** (`tests/contract`) that run the tools against a real Grocy container, in CI too
+- `stock_expiring_tool` takes `days`, `meal_plan_shopping_tool` takes `list_id`, recipe details show
+  units, servings and the position IDs that `recipe_remove_ingredient_tool` needs, and
+  `product_barcodes` is a catalog entity
 - **Container image**: a `Dockerfile` and a workflow that build and publish a multi-architecture
   (`linux/amd64`, `linux/arm64`) image to `ghcr.io/<owner>/grocy-mcp` on pushes to `main` (tags
   `latest` and `sha-<commit>`) and on `v*` tags (`X.Y.Z`, `X.Y`); pull requests only build and

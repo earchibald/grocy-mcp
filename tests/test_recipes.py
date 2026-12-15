@@ -17,7 +17,31 @@ from grocy_mcp.core.recipes import (
     recipe_update,
     recipes_list,
 )
-from grocy_mcp.exceptions import GrocyResolveError, GrocyServerError
+from grocy_mcp.exceptions import GrocyResolveError, GrocyServerError, GrocyValidationError
+
+# Rows of Grocy's recipes_pos_resolved view
+RESOLVED = [
+    {
+        "recipe_id": 1,
+        "product_id": 1,
+        "product_name": "Flour",
+        "recipe_amount": 2,
+        "stock_amount": 5,
+        "missing_amount": 0,
+        "need_fulfilled": 1,
+        "only_check_single_unit_in_stock": 0,
+    },
+    {
+        "recipe_id": 1,
+        "product_id": 2,
+        "product_name": "Egg",
+        "recipe_amount": 3,
+        "stock_amount": 1,
+        "missing_amount": 2,
+        "need_fulfilled": 0,
+        "only_check_single_unit_in_stock": 0,
+    },
+]
 
 
 @pytest.fixture
@@ -30,8 +54,8 @@ def mock_client():
     client.get_recipe.return_value = {"id": 1, "name": "Pancakes", "description": "Fluffy pancakes"}
     client.get_recipe_fulfillment.return_value = {
         "recipe_id": 1,
-        "recipe_name": "Pancakes",
-        "need_fulfillment": False,
+        "need_fulfilled": 1,
+        "need_fulfilled_with_shopping_list": 1,
         "missing_products_count": 0,
     }
     client.get_objects.return_value = []
@@ -58,7 +82,7 @@ async def test_recipe_fulfillment(mock_client):
     with patch("grocy_mcp.core.recipes.resolve_recipe", return_value=1):
         result = await recipe_fulfillment(mock_client, "Pancakes")
         mock_client.get_recipe_fulfillment.assert_called_once_with(1)
-        assert "Pancakes" in result or "fulfillment" in result.lower() or "1" in result
+        assert result == "Recipe 'Pancakes' can be fulfilled: everything is in stock."
 
 
 async def test_recipe_consume(mock_client):
@@ -121,14 +145,36 @@ async def test_recipes_list_empty(mock_client):
 async def test_recipe_fulfillment_cannot_fulfill(mock_client):
     mock_client.get_recipe_fulfillment.return_value = {
         "recipe_id": 1,
-        "recipe_name": "Pancakes",
-        "need_fulfillment": True,
-        "missing_products_count": 3,
+        "need_fulfilled": 0,
+        "need_fulfilled_with_shopping_list": 0,
+        "missing_products_count": 1,
     }
+    mock_client.get_objects.return_value = RESOLVED
     with patch("grocy_mcp.core.recipes.resolve_recipe", return_value=1):
         result = await recipe_fulfillment(mock_client, "Pancakes")
         assert "cannot be fulfilled" in result
-        assert "3 missing" in result
+        assert "1 product(s) missing" in result
+        assert "Egg (short 2)" in result and "Flour" not in result
+
+
+async def test_recipe_consume_refuses_when_short_unless_told(mock_client):
+    mock_client.get_recipe_fulfillment.return_value = {"need_fulfilled": 0}
+    mock_client.get_objects.return_value = RESOLVED
+    with patch("grocy_mcp.core.recipes.resolve_recipe", return_value=1):
+        with pytest.raises(GrocyValidationError, match=r"not consumed.*Egg \(short 2\)"):
+            await recipe_consume(mock_client, "Pancakes")
+        mock_client.consume_recipe.assert_not_called()
+        result = await recipe_consume(mock_client, "Pancakes", allow_partial=True)
+    mock_client.consume_recipe.assert_called_once_with(1)
+    assert "Was short: Egg" in result
+
+
+async def test_recipes_list_shows_a_short_plain_description(mock_client):
+    mock_client.get_recipes.return_value = [
+        {"id": 1, "name": "Pizza", "description": "<h1>Dough</h1><p>" + "word " * 100 + "</p>"}
+    ]
+    line = (await recipes_list(mock_client)).splitlines()[1]
+    assert line.startswith("  [1] Pizza — Dough word") and line.endswith("…") and len(line) < 130
 
 
 async def test_recipe_create_by_name(mock_client):
@@ -215,22 +261,9 @@ async def test_recipe_remove_ingredient(mock_client):
 
 
 async def test_recipe_consume_preview(mock_client):
-    mock_client.get_objects.side_effect = [
-        # recipes_pos
-        [
-            {"recipe_id": 1, "product_id": 1, "amount": 2},
-            {"recipe_id": 1, "product_id": 2, "amount": 1},
-        ],
-        # products
-        [{"id": 1, "name": "Flour"}, {"id": 2, "name": "Egg"}],
-    ]
-    mock_client.get_stock.return_value = [
-        {"product_id": 1, "amount": 5},
-        {"product_id": 2, "amount": 0},
-    ]
+    mock_client.get_objects.return_value = RESOLVED
     with patch("grocy_mcp.core.recipes.resolve_recipe", return_value=1):
         result = await recipe_consume_preview(mock_client, "Pancakes")
-    assert "Flour" in result
-    assert "OK" in result
-    assert "SHORT" in result
+    assert "Flour: 2 — OK" in result
+    assert "Egg: 3 — SHORT (have 1)" in result
     assert "Preview" in result

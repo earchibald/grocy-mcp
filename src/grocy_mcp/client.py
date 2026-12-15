@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from typing import Any, Self
 
 import httpx
@@ -17,6 +18,9 @@ from grocy_mcp.exceptions import (
 _TRANSIENT_CODES = {502, 503, 504}
 _MAX_RETRIES = 2
 _RETRY_BACKOFF = 1.0
+_MAYBE_APPLIED = (
+    "The action may still have been carried out; check the current state before trying again."
+)
 
 
 class GrocyClient:
@@ -41,26 +45,47 @@ class GrocyClient:
     async def __aexit__(self, *exc: object) -> None:
         await self._client.aclose()
 
-    async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
-        last_exc: Exception | None = None
-        for attempt in range(_MAX_RETRIES + 1):
+    async def _request(
+        self, method: str, path: str, *, retry: bool | None = None, **kwargs: Any
+    ) -> httpx.Response:
+        """Send a request, retrying transient failures only when that cannot repeat an action.
+
+        Grocy's writes are not idempotent: after a timeout or gateway error the first attempt may
+        well have been applied, and sending it again would book the stock twice. So only reads are
+        retried, plus any request that never left this machine (the connection was not made).
+        ``retry=False`` is for GET endpoints that do something, such as printing a label.
+        """
+        if retry is None:
+            retry = method == "GET"
+        attempt = 0
+        while True:
+            can_retry = attempt < _MAX_RETRIES
+            attempt += 1
             try:
                 resp = await self._client.request(method, path, **kwargs)
-            except httpx.TransportError as e:
-                last_exc = e
-                if attempt < _MAX_RETRIES:
+            except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                if can_retry:
                     await asyncio.sleep(_RETRY_BACKOFF)
                     continue
                 raise GrocyServerError(f"Connection failed: {e}") from e
+            except httpx.TransportError as e:
+                if retry and can_retry:
+                    await asyncio.sleep(_RETRY_BACKOFF)
+                    continue
+                hint = "" if retry else f" {_MAYBE_APPLIED}"
+                raise GrocyServerError(f"Connection failed: {e or type(e).__name__}.{hint}") from e
 
-            if resp.status_code in _TRANSIENT_CODES and attempt < _MAX_RETRIES:
-                await asyncio.sleep(_RETRY_BACKOFF)
-                continue
+            if resp.status_code in _TRANSIENT_CODES:
+                if retry and can_retry:
+                    await asyncio.sleep(_RETRY_BACKOFF)
+                    continue
+                if not retry:
+                    raise GrocyServerError(
+                        f"Server error ({resp.status_code}): {resp.text} {_MAYBE_APPLIED}"
+                    )
 
             self._raise_for_status(resp)
             return resp
-
-        raise GrocyServerError("Max retries exceeded") if last_exc is None else last_exc
 
     @staticmethod
     def _json(resp: httpx.Response, *, required: bool = True) -> Any:
@@ -119,7 +144,7 @@ class GrocyClient:
 
     async def create_object(self, entity: str, data: dict) -> int:
         resp = await self._request("POST", f"/objects/{entity}", json=data)
-        return self._json(resp)["created_object_id"]
+        return int(self._json(resp)["created_object_id"])  # Grocy sends it as a string
 
     async def update_object(self, entity: str, obj_id: int, data: dict) -> None:
         await self._request("PUT", f"/objects/{entity}/{obj_id}", json=data)
@@ -198,8 +223,9 @@ class GrocyClient:
         resp = await self._request("POST", f"/stock/products/{product_id}/open", json=data)
         return self._json(resp, required=False)
 
-    async def get_volatile_stock(self) -> dict:
-        resp = await self._request("GET", "/stock/volatile")
+    async def get_volatile_stock(self, due_soon_days: int | None = None) -> dict:
+        params = {"due_soon_days": due_soon_days} if due_soon_days is not None else None
+        resp = await self._request("GET", "/stock/volatile", params=params)
         return self._json(resp)
 
     async def get_stock_by_barcode(self, barcode: str) -> dict:
@@ -218,10 +244,13 @@ class GrocyClient:
         amount: float = 1,
         shopping_list_id: int = 1,
         note: str | None = None,
+        qu_id: int | None = None,
     ) -> int:
         data: dict[str, Any] = {"amount": amount, "shopping_list_id": shopping_list_id}
         if product_id is not None:
             data["product_id"] = product_id
+        if qu_id is not None:
+            data["qu_id"] = qu_id
         if note:
             data["note"] = note
         return await self.create_object("shopping_list", data)
@@ -243,7 +272,13 @@ class GrocyClient:
     # --- Recipes ---
 
     async def get_recipes(self) -> list[dict]:
-        return await self.get_objects("recipes")
+        """Recipes a person created, without the ones Grocy generates for the meal plan.
+
+        Grocy keeps a hidden recipe per planned day, week and meal (types ``mealplan-day``,
+        ``mealplan-week`` and ``mealplan-shadow``, with negative IDs) in the same table.
+        """
+        recipes = await self.get_objects("recipes")
+        return [r for r in recipes if r.get("type", "normal") == "normal"]
 
     async def get_recipe(self, recipe_id: int) -> dict:
         return await self.get_object("recipes", recipe_id)
@@ -256,8 +291,9 @@ class GrocyClient:
         await self._request("POST", f"/recipes/{recipe_id}/consume")
 
     async def add_recipe_to_shopping_list(self, recipe_id: int) -> None:
+        # Grocy rejects this call without a JSON body ("Bad Content-Type"), though none is needed
         await self._request(
-            "POST", f"/recipes/{recipe_id}/add-not-fulfilled-products-to-shoppinglist"
+            "POST", f"/recipes/{recipe_id}/add-not-fulfilled-products-to-shoppinglist", json={}
         )
 
     # --- Chores ---
@@ -284,7 +320,7 @@ class GrocyClient:
         await self._request("POST", f"/chores/executions/{execution_id}/undo")
 
     async def print_chore_label(self, chore_id: int) -> dict:
-        resp = await self._request("GET", f"/chores/{chore_id}/printlabel")
+        resp = await self._request("GET", f"/chores/{chore_id}/printlabel", retry=False)
         return self._json(resp)
 
     # --- Batteries ---
@@ -308,7 +344,7 @@ class GrocyClient:
         await self._request("POST", f"/batteries/charge-cycles/{charge_cycle_id}/undo")
 
     async def print_battery_label(self, battery_id: int) -> dict:
-        resp = await self._request("GET", f"/batteries/{battery_id}/printlabel")
+        resp = await self._request("GET", f"/batteries/{battery_id}/printlabel", retry=False)
         return self._json(resp)
 
     # --- Tasks ---
@@ -317,12 +353,12 @@ class GrocyClient:
         resp = await self._request("GET", "/tasks")
         return self._json(resp)
 
-    async def complete_task(self, task_id: int, done_time: str | None = None) -> dict:
+    async def complete_task(self, task_id: int, done_time: str | None = None) -> dict | None:
         data: dict[str, Any] = {}
         if done_time is not None:
             data["done_time"] = done_time
         resp = await self._request("POST", f"/tasks/{task_id}/complete", json=data)
-        return self._json(resp)
+        return self._json(resp, required=False)  # Grocy answers 204 without a body
 
     async def undo_task(self, task_id: int) -> None:
         await self._request("POST", f"/tasks/{task_id}/undo")
@@ -372,22 +408,31 @@ class GrocyClient:
     # --- Print ---
 
     async def print_stock_entry_label(self, entry_id: int) -> dict:
-        resp = await self._request("GET", f"/stock/entry/{entry_id}/printlabel")
+        resp = await self._request("GET", f"/stock/entry/{entry_id}/printlabel", retry=False)
         return self._json(resp)
 
     async def print_stock_product_label(self, product_id: int) -> dict:
-        resp = await self._request("GET", f"/stock/products/{product_id}/printlabel")
+        resp = await self._request("GET", f"/stock/products/{product_id}/printlabel", retry=False)
         return self._json(resp)
 
     async def print_recipe_label(self, recipe_id: int) -> dict:
-        resp = await self._request("GET", f"/recipes/{recipe_id}/printlabel")
+        resp = await self._request("GET", f"/recipes/{recipe_id}/printlabel", retry=False)
         return self._json(resp)
 
     async def print_shopping_list_thermal(self) -> dict:
-        resp = await self._request("GET", "/print/shoppinglist/thermal")
+        resp = await self._request("GET", "/print/shoppinglist/thermal", retry=False)
         return self._json(resp)
 
     # --- System ---
+
+    async def get_local_time(self) -> datetime:
+        """Current time on the Grocy server's own clock, without a timezone.
+
+        Every timestamp Grocy stores or computes is in the server's local time and carries no
+        offset, so "is this overdue?" has to be answered on that clock, not in UTC.
+        """
+        resp = await self._request("GET", "/system/time")
+        return datetime.strptime(self._json(resp)["time_local"], "%Y-%m-%d %H:%M:%S")
 
     async def get_system_info(self) -> dict:
         resp = await self._request("GET", "/system/info")

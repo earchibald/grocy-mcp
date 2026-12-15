@@ -87,7 +87,7 @@ async def test_get_volatile_stock(client, mock_api):
         return_value=httpx.Response(
             200,
             json={
-                "expiring_products": [],
+                "due_products": [],
                 "expired_products": [],
                 "missing_products": [],
                 "overdue_products": [],
@@ -95,7 +95,7 @@ async def test_get_volatile_stock(client, mock_api):
         )
     )
     result = await client.get_volatile_stock()
-    assert "expiring_products" in result
+    assert "due_products" in result
 
 
 async def test_auth_error(client, mock_api):
@@ -269,7 +269,7 @@ async def test_add_shopping_list_item_without_product_sends_no_product_id(client
     route = mock_api.post("/objects/shopping_list").mock(
         return_value=httpx.Response(200, json={"created_object_id": "9"})
     )
-    assert await client.add_shopping_list_item(None, 1, 1, "Spinat") == "9"
+    assert await client.add_shopping_list_item(None, 1, 1, "Spinat") == 9
     assert json.loads(route.calls.last.request.content) == {
         "amount": 1,
         "shopping_list_id": 1,
@@ -424,3 +424,68 @@ async def test_successful_statuses_without_a_body_still_work(client, mock_api):
     mock_api.post("/stock/products/1/open").mock(return_value=httpx.Response(200, text=""))
     await client.update_userfields("products", 87, {"a": 1})
     assert await client.open_stock(1, 1.0) is None
+
+
+# ------------------------------------------------ Writes are never sent twice
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+async def test_a_write_is_not_repeated_after_a_gateway_error(client, mock_api, status):
+    """The gateway gave up, but Grocy may well have booked it."""
+    sent = mock_api.post("/stock/products/1/add").mock(return_value=httpx.Response(status))
+    with pytest.raises(GrocyServerError, match="may still have been carried out"):
+        await client.add_stock(1, 2.0)
+    assert sent.call_count == 1
+
+
+async def test_a_write_is_not_repeated_after_a_read_timeout(client, mock_api):
+    sent = mock_api.post("/stock/products/1/consume").mock(side_effect=httpx.ReadTimeout("slow"))
+    with pytest.raises(GrocyServerError, match="may still have been carried out"):
+        await client.consume_stock(1, 1.0)
+    assert sent.call_count == 1
+
+
+async def test_a_write_that_never_connected_is_retried(client, mock_api):
+    sent = mock_api.post("/stock/products/1/add")
+    sent.side_effect = [httpx.ConnectError("refused"), httpx.Response(200, json=[])]
+    await client.add_stock(1, 2.0)
+    assert sent.call_count == 2
+
+
+async def test_printing_is_not_repeated_although_it_is_a_get(client, mock_api):
+    sent = mock_api.get("/recipes/1/printlabel").mock(return_value=httpx.Response(504))
+    with pytest.raises(GrocyServerError):
+        await client.print_recipe_label(1)
+    assert sent.call_count == 1
+
+
+# -------------------------------------------------- Shapes a real Grocy sends
+
+
+async def test_created_id_is_an_integer(client, mock_api):
+    mock_api.post("/objects/products").mock(
+        return_value=httpx.Response(200, json={"created_object_id": "30"})
+    )
+    assert await client.create_object("products", {"name": "x"}) == 30
+
+
+async def test_complete_task_accepts_an_empty_answer(client, mock_api):
+    mock_api.post("/tasks/1/complete").mock(return_value=httpx.Response(204))
+    assert await client.complete_task(1) is None
+
+
+async def test_recipe_to_shopping_list_sends_a_json_body(client, mock_api):
+    sent = mock_api.post("/recipes/1/add-not-fulfilled-products-to-shoppinglist").mock(
+        return_value=httpx.Response(204)
+    )
+    await client.add_recipe_to_shopping_list(1)
+    assert sent.calls[0].request.headers["Content-Type"] == "application/json"
+
+
+async def test_get_recipes_leaves_out_meal_plan_recipes(client, mock_api):
+    rows = [
+        {"id": 1, "name": "Pizza", "type": "normal"},
+        {"id": -5, "name": "2026-12-15", "type": "mealplan-day"},
+    ]
+    mock_api.get("/objects/recipes").mock(return_value=httpx.Response(200, json=rows))
+    assert [r["id"] for r in await client.get_recipes()] == [1]

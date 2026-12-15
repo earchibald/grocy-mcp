@@ -27,6 +27,7 @@ htmlcov/
 Thumbs.db
 
 # Config (may contain secrets)
+.env
 config.toml
 CLAUDE.md
 AGENTS.md

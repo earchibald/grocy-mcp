@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from grocy_mcp.core.resolve import resolve_entity
+from grocy_mcp.core.resolve import resolve_entity, resolve_product
 from grocy_mcp.exceptions import GrocyResolveError
 
 
@@ -133,3 +133,13 @@ async def test_non_ascii_digits_are_names_not_ids():
     client.get_objects.return_value = [{"id": 1, "name": "Milk"}]
     with pytest.raises(GrocyResolveError):
         await resolve_entity(client, "products", "²")
+
+
+async def test_exact_refuses_a_partial_match_and_suggests_it():
+    client = AsyncMock()
+    client.get_objects.return_value = [{"id": 27, "name": "Ice Cream"}, {"id": 2, "name": "Milk"}]
+    assert await resolve_product(client, "cream") == 27
+    with pytest.raises(GrocyResolveError, match=r"Did you mean Ice Cream \(ID 27\)"):
+        await resolve_product(client, "cream", exact=True)
+    assert await resolve_product(client, " ice cream ", exact=True) == 27
+    assert await resolve_product(client, "27", exact=True) == 27

@@ -10,7 +10,13 @@ from grocy_mcp.client import GrocyClient
 from grocy_mcp.core.locks import keyed_lock, new_registry
 from grocy_mcp.core.products import is_truthy_value, userfield_contains
 from grocy_mcp.core.resolve import is_numeric_id, resolve_location, resolve_product
-from grocy_mcp.core.utils import format_amount, is_iso_date, tidy_amount, zero_rows_note
+from grocy_mcp.core.utils import (
+    format_amount,
+    format_due_date,
+    is_iso_date,
+    tidy_amount,
+    zero_rows_note,
+)
 from grocy_mcp.exceptions import GrocyError, GrocyNotFoundError, GrocyValidationError
 
 
@@ -35,35 +41,49 @@ async def stock_overview(client: GrocyClient) -> str:
     return "\n".join(lines)
 
 
-async def stock_expiring(client: GrocyClient) -> str:
-    """Return products that are expiring soon or already expired."""
-    volatile = await client.get_volatile_stock()
-    expiring = volatile.get("expiring_products", [])
-    expired = volatile.get("expired_products", [])
-    missing = volatile.get("missing_products", [])
+async def stock_expiring(client: GrocyClient, days: int | None = None) -> str:
+    """Return products that are due soon, overdue, expired or below their minimum stock.
+
+    Grocy tells two kinds of past dates apart: "overdue" is a best-before date that has passed
+    (usually still fine to eat), "expired" is a use-by date that has passed.
+
+    Args:
+        client: Grocy client.
+        days: How many days ahead counts as due soon (Grocy's default is 5).
+    """
+    if days is not None and days < 1:
+        raise GrocyValidationError("days must be at least 1.")
+    volatile = await client.get_volatile_stock(days)
+    expired = volatile.get("expired_products") or []
+    expired_ids = {item.get("product_id") for item in expired}
+    # Grocy lists expired products as overdue as well
+    overdue = [
+        item
+        for item in volatile.get("overdue_products") or []
+        if item.get("product_id") not in expired_ids
+    ]
 
     lines = []
+    for title, items in (
+        ("Expired (use-by date passed):", expired),
+        ("Overdue (best-before date passed):", overdue),
+        ("Due soon:", volatile.get("due_products") or []),
+    ):
+        if items:
+            lines.append(title)
+        for item in items:
+            name = (item.get("product") or {}).get("name", f"Product {item.get('product_id')}")
+            amount = format_amount(item.get("amount") or 0)
+            due = format_due_date(item.get("best_before_date"))
+            lines.append(f"  [{item.get('product_id', '?')}] {name} — {amount} in stock, due {due}")
 
-    if expiring:
-        lines.append("Expiring soon:")
-        for item in expiring:
-            product = item.get("product") or {}
-            name = product.get("name", f"Product {item.get('product_id')}")
-            lines.append(f"  {name}")
-
-    if expired:
-        lines.append("Expired:")
-        for item in expired:
-            product = item.get("product") or {}
-            name = product.get("name", f"Product {item.get('product_id')}")
-            lines.append(f"  {name}")
-
+    missing = volatile.get("missing_products") or []
     if missing:
         lines.append("Missing (below min stock):")
-        for item in missing:
-            product = item.get("product") or {}
-            name = product.get("name", f"Product {item.get('product_id')}")
-            lines.append(f"  {name}")
+    for item in missing:  # this list has its own shape: id, name and amount_missing
+        name = item.get("name", f"Product {item.get('id')}")
+        short = format_amount(item.get("amount_missing") or 0)
+        lines.append(f"  [{item.get('id', '?')}] {name} — {short} short")
 
     if not lines:
         return "No expiring, expired, or missing products found."
@@ -121,7 +141,7 @@ async def stock_product_info(client: GrocyClient, product: str) -> str:
     product_data = info.get("product") or {}
     name = product_data.get("name", f"Product {product_id}")
     total, opened, unopened = _split_amounts(info)
-    best_before = info.get("next_best_before_date", "unknown")
+    best_before = format_due_date(info.get("next_due_date")) if total else "nothing in stock"
     unit = (info.get("quantity_unit_stock") or {}).get("name", "unknown")
     default_location = (info.get("location") or {}).get("name", "unknown")
     where = []
@@ -177,9 +197,9 @@ async def stock_add(
             raise GrocyValidationError(f"{field} must be formatted as YYYY-MM-DD.")
     if location is not None and location_id is not None:
         raise GrocyValidationError("Pass either location or location_id, not both.")
-    product_id = await resolve_product(client, product)
+    product_id = await resolve_product(client, product, exact=True)
     if location is not None:
-        location_id = await resolve_location(client, location)
+        location_id = await resolve_location(client, location, exact=True)
     options = {
         "price": price,
         "best_before_date": best_before_date,
@@ -210,12 +230,12 @@ async def stock_consume(
     With ``from_location`` the stock is taken from that location only. If it holds less than
     ``amount``, nothing is consumed and the error lists where the stock is.
     """
-    product_id = await resolve_product(client, product)
+    product_id = await resolve_product(client, product, exact=True)
     async with _product_lock(product_id):
         options = dict(kwargs)
         where = ""
         if from_location is not None:
-            location_id = await resolve_location(client, from_location)
+            location_id = await resolve_location(client, from_location, exact=True)
             # Keep every raw balance for the check: rounding is for display only, so a request for
             # exactly what is held is never refused and a shortfall is never rounded away.
             held = {
@@ -257,11 +277,11 @@ async def stock_transfer(
     single location that holds stock of the product; if stock is spread over several locations
     (or there is none) an error asks for ``from_location``.
     """
-    product_id = await resolve_product(client, product)
+    product_id = await resolve_product(client, product, exact=True)
     async with _product_lock(product_id):
-        to_location_id = await resolve_location(client, to_location)
+        to_location_id = await resolve_location(client, to_location, exact=True)
         if from_location is not None:
-            from_location_id = await resolve_location(client, from_location)
+            from_location_id = await resolve_location(client, from_location, exact=True)
         else:
             locations = [
                 loc
@@ -343,7 +363,7 @@ async def stock_inventory_outcome(
     ):
         raise GrocyValidationError("opened_amount must be between 0 and new_amount.")
 
-    product_id = await resolve_product(client, product)
+    product_id = await resolve_product(client, product, exact=True)
     # Serialise the read/adjust/open sequence per product, so overlapping calls in this server
     # cannot both read the same opened count and each open the missing units.
     async with _product_lock(product_id):
@@ -430,7 +450,7 @@ async def stock_open_outcome(
     client: GrocyClient, product: str, amount: float = 1.0
 ) -> StockOutcome:
     """Mark stock as opened; ``ok`` is False when there is not enough unopened stock."""
-    product_id = await resolve_product(client, product)
+    product_id = await resolve_product(client, product, exact=True)
     # Opening rewrites entries, so it shares the per-product lock with consume, transfer,
     # inventory and entry edits.
     async with _product_lock(product_id):

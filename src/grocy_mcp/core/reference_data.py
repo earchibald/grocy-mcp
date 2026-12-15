@@ -141,6 +141,14 @@ ENTITY_SPECS: dict[str, EntitySpec] = {
         summary_fields=("name_plural", "description"),
         description="Units used for stock, recipes, and shopping amounts.",
     ),
+    "product_barcodes": EntitySpec(
+        entity="product_barcodes",
+        title="Product barcodes",
+        singular="product barcode",
+        name_fields=("barcode",),
+        summary_fields=("product_id", "amount", "note"),
+        description="Barcodes assigned to products.",
+    ),
     "quantity_unit_conversions": EntitySpec(
         entity="quantity_unit_conversions",
         title="Quantity unit conversions",
@@ -174,7 +182,7 @@ ENTITY_SPECS: dict[str, EntitySpec] = {
         entity="equipment",
         title="Equipment",
         singular="equipment item",
-        summary_fields=("description", "location_id", "battery_id"),
+        summary_fields=("description",),
         description="Household equipment and appliances tracked in Grocy.",
     ),
     "products_last_purchased": EntitySpec(
@@ -274,7 +282,7 @@ async def list_entity_records(
     query: str | None = None,
 ) -> list[dict]:
     _require_entity(entity)
-    items = await client.get_objects(entity)
+    items = await client.get_recipes() if entity == "recipes" else await client.get_objects(entity)
     if query:
         items = [item for item in items if _row_matches(item, query)]
     return items

@@ -44,7 +44,8 @@ Grocy already has a solid REST API, but most day-to-day interactions still requi
 
 ## Features
 
-- 80+ MCP tools across stock, shopping, recipes, chores, locations, tasks, meal plans, batteries, equipment, calendar, files, print, discovery, workflow helpers, and system operations
+- 99 MCP tools in selectable [toolsets](#toolsets): 62 everyday ones by default, and batteries, equipment, calendar, files, print, raw entity access and others on request
+- Token login for the HTTP transport, which is required as soon as the server listens on the network
 - Full Typer CLI with grouped subcommands under `grocy`
 - Global `--json` mode for machine-readable output on the supported list/view/reporting commands
 - Top-level CLI config overrides via `--url` and `--api-key`
@@ -54,18 +55,19 @@ Grocy already has a solid REST API, but most day-to-day interactions still requi
 - First-class catalog helpers for shopping metadata, quantity metadata, task categories, meal-plan sections, and price-history views
 - First-class household helpers for batteries, equipment, calendar summaries, file groups, print actions, and discovery
 - Streamable HTTP and stdio MCP transports
-- Async client layer with retry handling for transient server errors
+- Async client layer that retries reads after transient server errors and never sends a write twice
+- Writes act on exact names or IDs only; a partial name gets a suggestion instead
 - Generic entity access for Grocy resources outside the dedicated commands
 - Userfield writes (`userfields_set_tool`) for Grocy custom fields, which require a
   separate endpoint from regular entity updates
-- Test suite built with `pytest`, `pytest-asyncio`, and `respx`
+- Unit tests with `pytest` and `respx`, plus contract tests against a real Grocy in Docker
 
 ## Current status
 
 This project is in active development and the current published version is `0.2.0`.
 
 - Python: `3.11+`
-- Grocy: `v4.4.1+`
+- Grocy: `v4.4.1+` (contract tests pass on 4.4.1 and 4.7.1; CI uses 4.7.1)
 - Packaging: PyPI package with `grocy-mcp` and `grocy` entry points
 
 ## Installation
@@ -96,10 +98,11 @@ services:
     environment:
       - GROCY_URL=http://grocy:80
       - GROCY_API_KEY=${GROCY_MCP_API_KEY}
+      - GROCY_MCP_TOKEN=${GROCY_MCP_TOKEN} # clients must send this; see "HTTP login"
     restart: unless-stopped
 ```
 
-No `command:` is needed; the default is
+The container does not start without `GROCY_MCP_TOKEN`. No `command:` is needed; the default is
 `grocy-mcp --transport streamable-http --host 0.0.0.0 --port 8000 --path /mcp`. Pass other
 arguments as the `command:` to change it, or use `--entrypoint grocy` to run the CLI instead.
 
@@ -163,6 +166,11 @@ grocy-mcp --transport stdio
 HTTP transport:
 
 ```bash
+# this machine only
+grocy-mcp --transport streamable-http --port 8000 --path /mcp
+
+# reachable from the network: needs a token
+export GROCY_MCP_TOKEN="$(openssl rand -hex 32)"
 grocy-mcp --transport streamable-http --host 0.0.0.0 --port 8000 --path /mcp
 ```
 
@@ -205,7 +213,37 @@ The MCP server currently supports:
 
 - `stdio`
 - `streamable-http`
-- 80+ registered tools in the current implementation
+
+### HTTP login
+
+Whoever reaches the HTTP server can change everything the Grocy API key allows. So the server
+listens on `127.0.0.1` by default and refuses any other address until `GROCY_MCP_TOKEN` (at least
+16 characters) is set. Clients send it as a bearer token:
+
+```bash
+claude mcp add --transport http grocy https://grocy-mcp.example.com/mcp \
+  --header "Authorization: Bearer $GROCY_MCP_TOKEN"
+```
+
+The token travels with every request, so put a TLS reverse proxy in front of the server unless you
+trust the network. If a proxy already handles the login, `--allow-unauthenticated` turns the
+requirement off.
+
+### Toolsets
+
+Every tool definition takes up room in the model's context, so only the everyday ones are offered by
+default. Choose others with `--toolsets` or `GROCY_MCP_TOOLSETS`, for example
+`default,batteries,calendar` or `all`.
+
+| Toolset | In `default` | Contents |
+| --- | --- | --- |
+| `stock`, `shopping`, `recipes`, `meal_plan`, `chores`, `tasks` | yes | the everyday tools |
+| `catalog` | yes | locations, units, stores, barcodes and other master data |
+| `workflow` | yes | preview/apply helpers for receipts and photos |
+| `system` | yes | version information |
+| `batteries`, `equipment`, `calendar`, `files`, `print` | no | one Grocy area each |
+| `admin` | no | raw access to every entity (including delete), userfield writes, discovery |
+| `extras` | no | variants of default tools: set amount or note of a shopping item, create a recipe from product IDs, plain meal plan list |
 
 ## Architecture split
 
@@ -307,8 +345,8 @@ confirm with the user first.
 
 ### "Add a new recipe from a description"
 
-1. `stock_search_tool("flour")` — find product IDs for ingredients
-2. `recipe_create_tool("Banana Bread", "Easy banana bread", '[{"product_id": 3, "amount": 2}, ...]')` — create the recipe
+1. `stock_search_tool("flour")` — find the exact product names of the ingredients
+2. `recipe_create_by_name_tool("Banana Bread", "Easy banana bread", '[{"product": "Flour", "amount": 2}, ...]')` — create the recipe
 3. `recipe_fulfillment_tool("Banana Bread")` — check if you can make it right away
 
 ## Workflow-oriented chat and vision examples
@@ -462,14 +500,17 @@ src/grocy_mcp/
   core/              shared business logic for MCP and CLI
   core/batteries.py  battery views and charge-cycle actions
   core/calendar.py   combined planning summaries and iCal helpers
-  core/equipment.py  equipment views with linked battery context
+  core/equipment.py  equipment views and edits
   core/files.py      file-group download/upload/delete and print helpers
   core/reference_data.py first-class metadata/discovery helpers
   core/workflows.py  preview/apply workflow helpers
   mcp/server.py      FastMCP entry point
+  mcp/auth.py        token login for the HTTP transport
+  mcp/toolsets.py    which tools are offered
   cli/app.py         Typer CLI entry point
 tests/
   unit tests for client, core modules, MCP entry point, and CLI
+  contract/          tests against a real Grocy in a disposable container
 ```
 
 ## Development
@@ -497,6 +538,13 @@ pytest tests/test_stock.py -v
 pytest tests/test_stock.py::test_stock_overview -v
 ```
 
+Run the contract tests (they start and remove their own Grocy container and never use
+`GROCY_URL`):
+
+```bash
+GROCY_CONTRACT=1 pytest tests/contract -v
+```
+
 Run the deterministic end-to-end testbed:
 
 ```bash
@@ -521,8 +569,15 @@ causes: wrong port, firewall rules, Grocy behind a reverse proxy without proper
 forwarding.
 
 **"No products found matching '...'"**
-The name resolver uses case-insensitive substring matching. Check `grocy stock search`
-to see available product names. You can also pass numeric IDs directly.
+Reading accepts part of a name in any case. Check `grocy stock search` to see available product
+names. You can also pass numeric IDs directly.
+
+**"... Nothing was changed."**
+Commands that change something need the full name (in any case) or the numeric ID, so that "cream"
+never consumes the ice cream.
+
+**"Refusing to serve on ... without a token"**
+Set `GROCY_MCP_TOKEN`; see [HTTP login](#http-login).
 
 **"Multiple products match '...'"**
 Be more specific with the name, or use the numeric ID shown in the error message.

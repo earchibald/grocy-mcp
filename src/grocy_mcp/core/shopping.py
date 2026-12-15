@@ -75,7 +75,7 @@ async def shopping_list_add(
         item_id = await client.add_shopping_list_item(None, amount, list_id, note.strip())
         return f"Added note '{note.strip()}' to shopping list (item ID {item_id})."
 
-    product_id = await resolve_product(client, product)
+    product_id = await resolve_product(client, product, exact=True)
     if skip_if_present:
         match = next(
             (

@@ -1,5 +1,6 @@
 """Tests for battery helpers."""
 
+from datetime import datetime
 from unittest.mock import AsyncMock
 
 from grocy_mcp.core.batteries import (
@@ -11,6 +12,7 @@ from grocy_mcp.core.batteries import (
 
 async def test_batteries_due_data():
     client = AsyncMock()
+    client.get_local_time.return_value = datetime(2026, 4, 2, 9, 0)
     client.get_objects.return_value = [
         {"id": 1, "name": "Remote battery", "used_in": "TV remote"},
     ]
@@ -29,6 +31,7 @@ async def test_batteries_due_data():
 
 async def test_batteries_overdue_data():
     client = AsyncMock()
+    client.get_local_time.return_value = datetime(2026, 4, 2, 9, 0)
     client.get_objects.return_value = [
         {"id": 1, "name": "Remote battery", "used_in": "TV remote"},
     ]

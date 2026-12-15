@@ -43,7 +43,9 @@ call into these shared modules. If you add a new feature:
 - Use `pytest-asyncio` — all async tests run automatically
 - Mock HTTP calls with `respx` or `unittest.mock.AsyncMock`
 - No real Grocy instance is needed for unit tests
-- Integration tests in `test_integration.py` are opt-in (set `GROCY_URL` and `GROCY_API_KEY`)
+- Integration tests in `test_integration.py` are opt-in (set `GROCY_URL` and `GROCY_API_KEY`) and only read
+- Contract tests in `tests/contract` start their own Grocy container (`GROCY_CONTRACT=1 pytest tests/contract`).
+  Add one for every tool that writes: mocks only confirm what we believe about Grocy
 
 ## What to work on
 

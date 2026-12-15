@@ -2,29 +2,17 @@
 
 from unittest.mock import AsyncMock
 
-from grocy_mcp.core.equipment import equipment_details_data, equipment_list_data
+from grocy_mcp.core.equipment import equipment_details_data, equipment_list, equipment_list_data
+
+ITEM = {"id": 1, "name": "Vacuum", "description": "<h1>Cordless</h1><p>Two &amp; a half</p>"}
 
 
-async def test_equipment_list_data_enriches_battery_name():
+async def test_descriptions_are_plain_text():
     client = AsyncMock()
-    client.get_objects.side_effect = [
-        [{"id": 1, "name": "Vacuum", "battery_id": 10, "description": "Cordless"}],
-        [{"id": 10, "name": "Battery Pack"}],
-    ]
+    client.get_objects.return_value = [ITEM]
+    client.get_object.return_value = ITEM
 
-    result = await equipment_list_data(client)
-
-    assert result[0]["linked_battery_name"] == "Battery Pack"
-
-
-async def test_equipment_details_data_enriches_linked_battery_name():
-    client = AsyncMock()
-    client.get_objects.return_value = [{"id": 1, "name": "Vacuum"}]
-    client.get_object.side_effect = [
-        {"id": 1, "name": "Vacuum", "battery_id": 10},
-        {"id": 10, "name": "Battery Pack"},
-    ]
-
-    result = await equipment_details_data(client, "Vacuum")
-
-    assert result["linked_battery_name"] == "Battery Pack"
+    expected = "Cordless\nTwo & a half"
+    assert (await equipment_list_data(client))[0]["description"] == expected
+    assert (await equipment_details_data(client, "Vacuum"))["description"] == expected
+    assert "[1] Vacuum — Cordless Two & a half" in await equipment_list(client)

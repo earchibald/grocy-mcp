@@ -1,5 +1,6 @@
 """Tests for the CLI application."""
 
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from typer.testing import CliRunner
@@ -32,7 +33,7 @@ def test_stock_expiring_command():
 
     assert result.exit_code == 0
     assert "ok" in result.output
-    mock_stock_expiring.assert_awaited_once_with(mock_client)
+    mock_stock_expiring.assert_awaited_once_with(mock_client, None)
 
 
 def test_recipes_list_command():
@@ -256,15 +257,16 @@ def test_chores_overdue_json_output():
                 {
                     "chore_id": 1,
                     "next_estimated_execution_time": "2000-01-01 00:00:00",
-                    "chore": {"name": "Vacuum"},
+                    "chore_name": "Vacuum",
                 },
                 {
                     "chore_id": 2,
                     "next_estimated_execution_time": "2999-01-01 00:00:00",
-                    "chore": {"name": "Dust"},
+                    "chore_name": "Dust",
                 },
             ]
         )
+        mock_client.get_local_time = AsyncMock(return_value=datetime(2026, 4, 2, 9, 0))
         mock_client_factory.return_value.__aenter__.return_value = mock_client
         result = runner.invoke(app, ["--json", "chores", "overdue"])
 

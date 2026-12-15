@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from datetime import UTC, datetime
 from pathlib import Path
 
 import typer
@@ -35,6 +34,7 @@ from grocy_mcp.core.calendar import (
     calendar_summary_data,
 )
 from grocy_mcp.core.chores import (
+    CHORE_PERIOD_TYPES,
     chore_create,
     chore_execute,
     chore_undo,
@@ -292,7 +292,7 @@ async def _recipe_details_json(client: GrocyClient, recipe: str) -> dict:
 async def _chores_overdue_json(client: GrocyClient) -> list[dict]:
     """Return only overdue chores for JSON output."""
     chores = await client.get_chores()
-    now = datetime.now(tz=UTC)
+    now = await client.get_local_time()
     return [
         entry
         for entry in chores
@@ -357,20 +357,22 @@ def cmd_stock_overview() -> None:
 
 
 @stock_app.command("expiring", rich_help_panel="View")
-def cmd_stock_expiring() -> None:
-    """Show expiring, expired, and missing products."""
+def cmd_stock_expiring(
+    days: int | None = typer.Option(None, "--days", min=1, help="Days ahead that count as due."),
+) -> None:
+    """Show products that are due soon, overdue, expired, or below minimum stock."""
     if _output_json:
 
         async def _inner():
             async with _client() as client:
-                return await client.get_volatile_stock()
+                return await client.get_volatile_stock(days)
 
         _exec_json(_inner())
     else:
 
         async def _inner():
             async with _client() as client:
-                return await stock_expiring(client)
+                return await stock_expiring(client, days)
 
         _exec(_inner())
 
@@ -718,12 +720,17 @@ def cmd_recipe_fulfillment(recipe: str = typer.Argument(..., help="Recipe name o
 
 
 @recipes_app.command("consume")
-def cmd_recipe_consume(recipe: str = typer.Argument(..., help="Recipe name or ID.")) -> None:
+def cmd_recipe_consume(
+    recipe: str = typer.Argument(..., help="Recipe name or ID."),
+    allow_partial: bool = typer.Option(
+        False, "--allow-partial", help="Consume what is in stock even if ingredients are short."
+    ),
+) -> None:
     """Consume stock for all ingredients of a recipe."""
 
     async def _inner():
         async with _client() as client:
-            return await recipe_consume(client, recipe)
+            return await recipe_consume(client, recipe, allow_partial)
 
     _exec(_inner())
 
@@ -885,12 +892,35 @@ def cmd_chore_undo(chore: str = typer.Argument(..., help="Chore name or ID.")) -
 
 
 @chores_app.command("create")
-def cmd_chore_create(name: str = typer.Argument(..., help="Chore name.")) -> None:
+def cmd_chore_create(
+    name: str = typer.Argument(..., help="Chore name."),
+    period_type: str = typer.Option(
+        "manually", "--period", "-p", help=f"Schedule: {', '.join(CHORE_PERIOD_TYPES)}."
+    ),
+    period_interval: int = typer.Option(1, "--every", help="Repeat every N periods."),
+    weekday: list[str] | None = typer.Option(  # noqa: B008
+        None, "--weekday", help="Day name for weekly chores; repeatable."
+    ),
+    day_of_month: int | None = typer.Option(
+        None, "--day-of-month", help="Day (1-31) for monthly chores."
+    ),
+    start_date: str | None = typer.Option(None, "--start", help="First due date (YYYY-MM-DD)."),
+    description: str = typer.Option("", "--description", "-d", help="Optional description."),
+) -> None:
     """Create a new chore."""
 
     async def _inner():
         async with _client() as client:
-            return await chore_create(client, name)
+            return await chore_create(
+                client,
+                name,
+                period_type,
+                period_interval,
+                weekday,
+                day_of_month,
+                start_date,
+                description,
+            )
 
     _exec(_inner())
 
@@ -1088,14 +1118,17 @@ def cmd_meal_plan_remove(
 
 @meal_plan_app.command("shopping")
 def cmd_meal_plan_shopping(
-    start_date: str | None = typer.Option(None, "--from", help="Start date (YYYY-MM-DD)."),
-    end_date: str | None = typer.Option(None, "--to", help="End date (YYYY-MM-DD)."),
+    start_date: str | None = typer.Option(
+        None, "--from", help="First day (YYYY-MM-DD); today when omitted."
+    ),
+    end_date: str | None = typer.Option(None, "--to", help="Last day (YYYY-MM-DD)."),
+    list_id: int = typer.Option(1, "--list", "-l", help="Shopping list ID."),
 ) -> None:
-    """Add missing ingredients for all planned recipes to the shopping list."""
+    """Add what the planned meals need beyond current stock to the shopping list."""
 
     async def _inner():
         async with _client() as client:
-            return await meal_plan_shopping(client, start_date, end_date)
+            return await meal_plan_shopping(client, start_date, end_date, list_id)
 
     _exec(_inner())
 
@@ -1380,7 +1413,7 @@ def cmd_battery_update(
 
 @equipment_app.command("list")
 def cmd_equipment_list() -> None:
-    """List equipment with linked battery visibility where available."""
+    """List equipment."""
     if _output_json:
 
         async def _inner():
@@ -1422,13 +1455,12 @@ def cmd_equipment_details(
 def cmd_equipment_create(
     name: str = typer.Argument(..., help="Equipment name."),
     description: str = typer.Option("", "--description", "-d", help="Optional description."),
-    battery_id: int | None = typer.Option(None, "--battery-id", help="Linked battery ID."),
 ) -> None:
     """Create a new equipment item."""
 
     async def _inner():
         async with _client() as client:
-            return await equipment_create(client, name, description, battery_id)
+            return await equipment_create(client, name, description)
 
     _exec(_inner())
 
@@ -1440,13 +1472,12 @@ def cmd_equipment_update(
     description: str | None = typer.Option(
         None, "--description", "-d", help="Updated description."
     ),
-    battery_id: int | None = typer.Option(None, "--battery-id", help="Updated linked battery ID."),
 ) -> None:
     """Update an equipment item."""
 
     async def _inner():
         async with _client() as client:
-            return await equipment_update(client, equipment, name, description, battery_id)
+            return await equipment_update(client, equipment, name, description)
 
     _exec(_inner())
 

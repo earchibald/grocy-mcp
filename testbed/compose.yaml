@@ -1,9 +1,9 @@
 services:
   grocy:
-    image: lscr.io/linuxserver/grocy:4.4.1
+    image: lscr.io/linuxserver/grocy:v4.7.1-ls354
     container_name: grocy-mcp-testbed
     ports:
-      - "9283:80"
+      - "127.0.0.1:9283:80"
     environment:
       PUID: "${TESTBED_PUID:-1000}"
       PGID: "${TESTBED_PGID:-1000}"

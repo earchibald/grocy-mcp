@@ -80,18 +80,23 @@ jobs:
           docker run --rm --entrypoint grocy-mcp grocy-mcp:smoke --help > /dev/null
           docker run --rm --entrypoint grocy grocy-mcp:smoke --help > /dev/null
           test "$(docker run --rm --entrypoint id grocy-mcp:smoke -u)" != "0"
-          docker run -d --name smoke -p 8000:8000 grocy-mcp:smoke
+          # the default command listens on the network, so it must not start without a token
+          if docker run --rm grocy-mcp:smoke; then
+            echo "The image served the network without a token" >&2
+            exit 1
+          fi
+          docker run -d --name smoke -p 8000:8000 -e GROCY_MCP_TOKEN=smoke-test-token-only grocy-mcp:smoke
           status=000
           for _ in $(seq 1 20); do
-            status="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/mcp || true)"
+            status="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8000/mcp || true)"
             [ "$status" != "000" ] && break
             sleep 1
           done
           docker logs smoke
           docker rm -f smoke > /dev/null
-          echo "GET /mcp answered HTTP $status"
-          # a bare GET is not a valid MCP request, but any HTTP answer means the server is up
-          [ "$status" != "000" ]
+          echo "POST /mcp without a token answered HTTP $status"
+          # the server is up, and it turns away a request without the token
+          [ "$status" = "401" ]
 
       - name: Build${{ env.PUBLISH == 'true' && ' and push' || '' }} (amd64, arm64)
         id: build

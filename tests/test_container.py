@@ -24,7 +24,8 @@ def _instruction(name: str) -> str:
 
 def test_default_command_is_accepted_by_the_server(monkeypatch):
     server = MagicMock()
-    monkeypatch.setattr("grocy_mcp.mcp.server.create_mcp_server", lambda: server)
+    monkeypatch.setattr("grocy_mcp.mcp.server.create_mcp_server", lambda **_: server)
+    monkeypatch.setenv("GROCY_MCP_TOKEN", "a-long-enough-token")
     entrypoint = json.loads(_instruction("ENTRYPOINT"))
     command = json.loads(_instruction("CMD"))
     assert entrypoint == ["grocy-mcp"]

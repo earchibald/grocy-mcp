@@ -78,7 +78,7 @@ Supported transports:
 
 HTTP defaults:
 
-- host: `0.0.0.0`
+- host: `127.0.0.1`; any other address needs a bearer token in `GROCY_MCP_TOKEN`
 - port: `8000`
 - path: `/mcp`
 

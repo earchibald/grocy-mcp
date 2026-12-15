@@ -19,6 +19,15 @@ from grocy_mcp.core.stock import (
 )
 
 
+def _due(product_id, name, date):
+    return {
+        "product_id": product_id,
+        "amount": 3,
+        "best_before_date": date,
+        "product": {"id": product_id, "name": name},
+    }
+
+
 @pytest.fixture
 def mock_client():
     client = AsyncMock()
@@ -26,9 +35,10 @@ def mock_client():
         {"product_id": 1, "amount": 3, "product": {"id": 1, "name": "Milk", "location_id": 1}}
     ]
     client.get_volatile_stock.return_value = {
-        "expiring_products": [{"product_id": 1, "amount": 3, "product": {"id": 1, "name": "Milk"}}],
-        "expired_products": [],
-        "missing_products": [],
+        "due_products": [_due(1, "Milk", "2026-04-07")],
+        "overdue_products": [_due(2, "Bread", "2026-04-01"), _due(3, "Mince", "2026-04-02")],
+        "expired_products": [_due(3, "Mince", "2026-04-02")],
+        "missing_products": [{"id": 4, "name": "Eggs", "amount_missing": 6}],
     }
     client.get_objects.return_value = [
         {"id": 1, "name": "Milk"},
@@ -46,14 +56,24 @@ async def test_stock_overview(mock_client):
 
 
 async def test_stock_expiring(mock_client):
-    result = await stock_expiring(mock_client)
-    assert "Milk" in result
+    assert (await stock_expiring(mock_client)).splitlines() == [
+        "Expired (use-by date passed):",
+        "  [3] Mince — 3 in stock, due 2026-04-02",
+        "Overdue (best-before date passed):",  # Grocy lists Mince here too; once is enough
+        "  [2] Bread — 3 in stock, due 2026-04-01",
+        "Due soon:",
+        "  [1] Milk — 3 in stock, due 2026-04-07",
+        "Missing (below min stock):",
+        "  [4] Eggs — 6 short",
+    ]
+    await stock_expiring(mock_client, days=14)
+    mock_client.get_volatile_stock.assert_called_with(14)
 
 
 async def test_stock_add(mock_client):
     with patch("grocy_mcp.core.stock.resolve_product", return_value=1) as mock_resolve:
         result = await stock_add(mock_client, "Milk", 2.0)
-        mock_resolve.assert_called_once_with(mock_client, "Milk")
+        mock_resolve.assert_called_once_with(mock_client, "Milk", exact=True)
         mock_client.add_stock.assert_called_once_with(1, 2.0)
         assert "added" in result.lower() or "milk" in result.lower()
 
@@ -74,7 +94,7 @@ async def test_stock_product_info(mock_client):
     mock_client.get_stock_product.return_value = {
         "product": {"id": 1, "name": "Milk"},
         "stock_amount": 3,
-        "next_best_before_date": "2026-04-01",
+        "next_due_date": "2026-04-01",
     }
     with patch("grocy_mcp.core.stock.resolve_product", return_value=1):
         result = await stock_product_info(mock_client, "Milk")
@@ -141,7 +161,8 @@ async def test_stock_overview_format(mock_client):
 
 async def test_stock_expiring_empty(mock_client):
     mock_client.get_volatile_stock.return_value = {
-        "expiring_products": [],
+        "due_products": [],
+        "overdue_products": [],
         "expired_products": [],
         "missing_products": [],
     }
@@ -219,7 +240,7 @@ def _info(stock, opened, name="Minced beef"):
         "stock_amount_opened": opened,
         "quantity_unit_stock": {"name": "Pack"},
         "location": {"name": "Freezer"},
-        "next_best_before_date": "2026-12-01",
+        "next_due_date": "2026-12-01",
     }
 
 
@@ -390,7 +411,7 @@ async def test_stock_add_passes_purchased_date_store_and_location_name(mock_clie
             purchased_date="2026-11-07",
             shopping_location_id=2,
         )
-    resolve_loc.assert_called_once_with(mock_client, "Freezer")
+    resolve_loc.assert_called_once_with(mock_client, "Freezer", exact=True)
     mock_client.add_stock.assert_called_once_with(
         1, 1.0, location_id=4, purchased_date="2026-11-07", shopping_location_id=2
     )

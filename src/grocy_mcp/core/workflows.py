@@ -218,6 +218,7 @@ async def workflow_stock_intake_apply_data(client: GrocyClient, items: list[dict
 
     parsed_items = _parse_model_list(items, WorkflowApplyItem, "items")
 
+    applied: list[dict] = []
     for item in parsed_items:
         options = item.model_dump(
             include={
@@ -230,14 +231,24 @@ async def workflow_stock_intake_apply_data(client: GrocyClient, items: list[dict
         )
         # same per-product lock as inventory/consume, so an add cannot slip into their sequences
         async with product_lock(item.product_id):
-            await client.add_stock(
-                item.product_id, item.amount, **{k: v for k, v in options.items() if v is not None}
-            )
+            try:
+                await client.add_stock(
+                    item.product_id,
+                    item.amount,
+                    **{k: v for k, v in options.items() if v is not None},
+                )
+            except GrocyError as error:
+                if not applied:
+                    raise
+                done = ", ".join(f"{i['amount']} of product {i['product_id']}" for i in applied)
+                raise GrocyValidationError(
+                    f"Stopped at item {len(applied)} (product {item.product_id}): {error} "
+                    f"Already added, do not send again: {done}. Not attempted: "
+                    f"{len(parsed_items) - len(applied) - 1} later item(s)."
+                ) from error
+        applied.append(item.model_dump(exclude_none=True))
 
-    return {
-        "applied_count": len(parsed_items),
-        "applied_items": [item.model_dump(exclude_none=True) for item in parsed_items],
-    }
+    return {"applied_count": len(applied), "applied_items": applied}
 
 
 async def workflow_stock_intake_apply(client: GrocyClient, items: list[dict] | object) -> str:

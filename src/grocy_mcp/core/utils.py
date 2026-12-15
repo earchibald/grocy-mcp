@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+import re
+from datetime import date, datetime
+from html.parser import HTMLParser
 
 _DATETIME_FORMATS = [
     "%Y-%m-%d %H:%M:%S",
@@ -12,12 +14,16 @@ _DATETIME_FORMATS = [
 
 
 def parse_datetime(value: str | None) -> datetime | None:
-    """Parse a datetime string from Grocy, returning None if unparseable."""
+    """Parse a datetime string from Grocy, returning None if unparseable.
+
+    The result has no timezone: it is in the Grocy server's local time, to be compared with
+    ``GrocyClient.get_local_time()``.
+    """
     if not value:
         return None
     for fmt in _DATETIME_FORMATS:
         try:
-            return datetime.strptime(value, fmt).replace(tzinfo=UTC)
+            return datetime.strptime(value, fmt)
         except ValueError:
             continue
     return None
@@ -29,6 +35,17 @@ def is_iso_date(value: str) -> bool:
         return date.fromisoformat(value).isoformat() == value
     except ValueError:
         return False
+
+
+NEVER_DATE = "2999-12-31"  # Grocy's stand-in for "never due"
+
+
+def format_due_date(value: object) -> str:
+    """Date part of a Grocy due date; its far-future placeholder and empty values in words."""
+    text = str(value or "")[:10]
+    if not text:
+        return "unknown"
+    return "never" if text == NEVER_DATE else text
 
 
 AMOUNT_DECIMALS = 6
@@ -49,6 +66,38 @@ def format_amount(value: float) -> str:
     """
     value = round(float(value), AMOUNT_DECIMALS) + 0.0
     return f"{value:.{AMOUNT_DECIMALS}f}".rstrip("0").rstrip(".")
+
+
+class _TextExtractor(HTMLParser):
+    _BLOCKS = frozenset({"br", "p", "div", "li", "tr", "ul", "ol", "table", "blockquote"})
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self._BLOCKS or re.fullmatch(r"h[1-6]", tag):
+            self.parts.append("\n- " if tag == "li" else "\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._BLOCKS or re.fullmatch(r"h[1-6]", tag):
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+
+def plain_text(value: str | None, limit: int | None = None) -> str:
+    """Text of a description Grocy stores as HTML; with ``limit`` one line, cut to that length."""
+    parser = _TextExtractor()
+    parser.feed(value or "")
+    parser.close()
+    lines = (" ".join(line.split()) for line in "".join(parser.parts).splitlines())
+    text = "\n".join(line for line in lines if line)
+    if limit is None:
+        return text
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
 def zero_rows_note(hidden: int) -> str:

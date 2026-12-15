@@ -23,7 +23,7 @@ For these surfaces:
 Current supported baselines:
 
 - Python `3.11+`
-- Grocy `v4.4.1+`
+- Grocy `v4.4.1+` (CI runs the contract tests against 4.7.1)
 
 The project assumes a Grocy instance with API-key access enabled.
 
@@ -41,7 +41,7 @@ Older dated specs remain useful as historical artifacts, but they are not the pr
 
 Before cutting a release:
 
-1. Run `pytest -q`
+1. Run `pytest -q` and `GROCY_CONTRACT=1 pytest tests/contract`
 2. Run `ruff check src tests`
 3. Run `ruff format --check src tests`
 4. Ensure README, roadmap, and current design/implementation docs match the code

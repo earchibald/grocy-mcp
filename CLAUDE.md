@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-**grocy-mcp** is an MCP (Model Context Protocol) server and CLI for controlling [Grocy](https://grocy.info/), a self-hosted pantry/household management system. It currently exposes about 50 MCP tools across stock management, shopping lists, recipes, chores, locations, tasks, meal planning, and entity CRUD — usable by AI agents via stdio/HTTP transport or directly via CLI.
+**grocy-mcp** is an MCP (Model Context Protocol) server and CLI for controlling [Grocy](https://grocy.info/), a self-hosted pantry/household management system. It exposes 99 MCP tools in toolsets (62 by default) across stock management, shopping lists, recipes, chores, locations, tasks, meal planning, and entity CRUD — usable by AI agents via stdio/HTTP transport or directly via CLI.
 
 ## Tech Stack
 
@@ -38,7 +38,9 @@ src/grocy_mcp/
 │   ├── system.py        # System info and generic entity CRUD
 │   └── resolve.py       # Name-to-ID resolution for products, recipes, etc.
 └── mcp/
-    └── server.py        # FastMCP server defining 30 tools
+    ├── server.py        # FastMCP server; tools register with @tool("<toolset>")
+    ├── toolsets.py      # Toolset names and defaults
+    └── auth.py          # Bearer token login for HTTP
 tests/
 ├── conftest.py          # Shared fixtures (base_url, api_key, mock_api)
 ├── test_client.py       # HTTP client tests
@@ -50,7 +52,8 @@ tests/
 ├── test_recipes.py      # Recipe tests
 ├── test_chores.py       # Chore tests
 ├── test_system.py       # System/entity tests
-└── test_resolve.py      # Name resolution tests
+├── test_resolve.py      # Name resolution tests
+└── contract/            # Tests against a real Grocy in a disposable container
 docs/specs/              # Design and implementation specs
 ```
 
@@ -66,6 +69,9 @@ pytest -v
 # Run a specific test file
 pytest tests/test_stock.py -v
 
+# Contract tests (start their own Grocy container; need Docker)
+GROCY_CONTRACT=1 pytest tests/contract
+
 # Lint and format
 ruff check src/ tests/
 ruff format src/ tests/
@@ -74,7 +80,9 @@ ruff format src/ tests/
 grocy-mcp --transport stdio
 
 # Run MCP server (HTTP transport)
-grocy-mcp --transport streamable-http --host 0.0.0.0 --port 8000
+grocy-mcp --transport streamable-http --port 8000
+# ...on the network: needs a token
+GROCY_MCP_TOKEN=... grocy-mcp --transport streamable-http --host 0.0.0.0 --port 8000
 
 # Run CLI
 grocy stock overview
@@ -110,6 +118,12 @@ grocy shopping view
 - **Core functions**: `{resource}_{action}` (e.g., `stock_add`)
 - **CLI commands**: grouped by resource (e.g., `grocy stock add`)
 
+### Grocy facts that are easy to get wrong
+- Timestamps are naive server-local time: compare with `client.get_local_time()`, never UTC
+- The `recipes` table also holds hidden `mealplan-*` rows: use `client.get_recipes()`
+- Functions that write resolve names with `exact=True`
+- Writes are never retried after they may have reached Grocy
+
 ### Error Handling
 - Custom exception hierarchy rooted at `GrocyError` in `exceptions.py`
 - Subtypes: `GrocyAuthError`, `GrocyValidationError`, `GrocyNotFoundError`, `GrocyServerError`, `GrocyResolveError`
@@ -118,6 +132,8 @@ grocy shopping view
 ### Testing
 - All I/O is async — tests use `pytest-asyncio` with `asyncio_mode = "auto"`
 - HTTP calls mocked with `respx` — no real Grocy instance needed
+- Mock only fields Grocy really sends; add a contract test for every tool that writes
+- Tests must never write to a configured `GROCY_URL`
 - Fixtures in `conftest.py`: `base_url`, `api_key`, `mock_api`
 - Each core module has a corresponding `test_{module}.py`
 
