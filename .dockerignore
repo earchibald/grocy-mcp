@@ -17,6 +17,10 @@ docs
 .vscode
 .DS_Store
 config.toml
+.env
+.env.*
+.claude-plugin
+uv.lock
 CLAUDE.md
 AGENTS.md
 CHANGELOG.md

@@ -17,6 +17,21 @@ jobs:
       - run: ruff check src/ tests/
       - run: ruff format --check src/ tests/
 
+  plugin:
+    # The Claude Code plugin runs the server with `uv run --frozen`, so uv.lock must match
+    # pyproject.toml, and no secrets file may be tracked.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v6
+      - run: uv lock --check
+      - run: python3 -m json.tool .claude-plugin/plugin.json > /dev/null
+      - run: |
+          if git ls-files | grep -E '(^|/)\.env(\..*)?$' | grep -v '\.env\.example$'; then
+            echo "A .env file is tracked; remove it from git." >&2
+            exit 1
+          fi
+
   test:
     runs-on: ubuntu-latest
     strategy:

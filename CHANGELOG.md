@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Claude Code plugin** (`.claude-plugin/plugin.json`): asks for the Grocy URL, API key (kept in
+  the system keychain) and toolsets, and runs the server with `uv` from a committed `uv.lock`
 - **Token login for HTTP** and **toolsets**; see the migration notes and the README
 - **Contract tests** (`tests/contract`) that run the tools against a real Grocy container, in CI too
 - `stock_expiring_tool` takes `days`, `meal_plan_shopping_tool` takes `list_id`, recipe details show

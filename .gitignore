@@ -26,8 +26,11 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# Config (may contain secrets)
+# Config (may contain secrets). The Claude plugin installs from git, so nothing ignored here
+# can reach it.
 .env
+.env.*
+!.env.example
 config.toml
 CLAUDE.md
 AGENTS.md
