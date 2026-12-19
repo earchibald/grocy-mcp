@@ -1,0 +1,53 @@
+{
+  "name": "grocy",
+  "version": "0.2.0",
+  "description": "Manage a self-hosted Grocy: stock, shopping lists, recipes, meal plans, chores and tasks.",
+  "author": { "name": "Eugene Archibald" },
+  "homepage": "https://github.com/earchibald/grocy-mcp",
+  "repository": "https://github.com/earchibald/grocy-mcp",
+  "license": "MIT",
+  "keywords": ["grocy", "pantry", "groceries", "shopping", "recipes", "meal-plan", "chores"],
+  "userConfig": {
+    "url": {
+      "type": "string",
+      "title": "Grocy URL",
+      "description": "Address of your Grocy server, e.g. https://grocy.example.com",
+      "required": true
+    },
+    "api_key": {
+      "type": "string",
+      "title": "API key",
+      "description": "A Grocy API key (Grocy > Manage API keys). Kept in your system keychain.",
+      "required": true,
+      "sensitive": true
+    },
+    "toolsets": {
+      "type": "string",
+      "title": "Toolsets",
+      "description": "Comma-separated tool groups: default, all, or names such as batteries, equipment, calendar, files, print, admin, extras. Example: default,batteries",
+      "default": "default"
+    }
+  },
+  "mcpServers": {
+    "grocy": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--quiet",
+        "--frozen",
+        "--no-dev",
+        "--directory",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "grocy-mcp",
+        "--transport",
+        "stdio"
+      ],
+      "env": {
+        "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv",
+        "GROCY_URL": "${user_config.url}",
+        "GROCY_API_KEY": "${user_config.api_key}",
+        "GROCY_MCP_TOOLSETS": "${user_config.toolsets}"
+      }
+    }
+  }
+}

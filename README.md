@@ -192,6 +192,22 @@ grocy --json workflow match-products-preview '[{"label":"whole milk","quantity":
 
 ## MCP usage
 
+### Claude Code plugin
+
+This repository is also a Claude Code plugin. It runs the server with `uv`, so install
+[uv](https://docs.astral.sh/uv/) first, then:
+
+```text
+/plugin marketplace add earchibald/claude-marketplace
+/plugin install grocy@earchibald-plugins
+```
+
+Claude Code asks for the Grocy URL, an API key and the toolsets to offer. It keeps the API key in
+your system keychain, not in a settings file. To change them later, run
+`claude plugin configure grocy`.
+
+### Other MCP clients
+
 Example Claude Desktop / Claude Code-style MCP configuration:
 
 ```json
